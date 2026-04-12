@@ -1,5 +1,6 @@
 import sys
 import unittest
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -178,6 +179,76 @@ class BuildBundleTest(unittest.TestCase):
         )
 
         self.assertEqual(bundle["photos"][0]["photo_summary"], {})
+
+
+class SummarizeBundleTest(unittest.TestCase):
+    def test_bundle_요약_응답_json을_결과에_반영한다(self) -> None:
+        from summarize_bundle import summarize_bundle
+
+        payload = summarize_bundle(
+            {
+                "photo_count": 2,
+                "photos": [{"file_name": "a.jpg"}, {"file_name": "b.jpg"}],
+            },
+            summarizer=lambda *_args, **_kwargs: """
+            {
+              "title": "봄날의 도쿄 산책",
+              "travel_post": "도쿄 골목과 공원을 천천히 걸으며 보낸 하루였다.",
+              "summary": "도시 산책 중심의 여행 기록",
+              "mood": "calm"
+            }
+            """,
+        )
+
+        self.assertEqual(payload["summary_status"], "ok")
+        self.assertEqual(payload["title"], "봄날의 도쿄 산책")
+        self.assertIn("도쿄", payload["travel_post"])
+
+    def test_bundle_요약_응답이_json이_아니면_오류로_기록한다(self) -> None:
+        from summarize_bundle import summarize_bundle
+
+        payload = summarize_bundle(
+            {"photo_count": 1, "photos": []},
+            summarizer=lambda *_args, **_kwargs: "일반 텍스트 응답",
+        )
+
+        self.assertEqual(payload["summary_status"], "error: invalid_model_json")
+        self.assertEqual(payload["raw_response"], "일반 텍스트 응답")
+
+    def test_bundle_요약은_선택한_텍스트_모델로_호출한다(self) -> None:
+        from summarize_bundle import _call_ollama_text_model
+
+        captured = {}
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self) -> bytes:
+                return b'{"response": "{\\"title\\": \\"trip\\"}"}'
+
+        def fake_urlopen(request, timeout):
+            captured["url"] = request.full_url
+            captured["timeout"] = timeout
+            captured["body"] = json.loads(request.data.decode("utf-8"))
+            return FakeResponse()
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            response = _call_ollama_text_model(
+                bundle={"photo_count": 1, "photos": [{"file_name": "a.jpg"}]},
+                model_name="qwen2.5:14b",
+                base_url="http://localhost:11434",
+                timeout_seconds=33,
+            )
+
+        self.assertEqual(response, '{"title": "trip"}')
+        self.assertEqual(captured["url"], "http://localhost:11434/api/generate")
+        self.assertEqual(captured["timeout"], 33)
+        self.assertEqual(captured["body"]["model"], "qwen2.5:14b")
+        self.assertIn("photo_count", captured["body"]["prompt"])
 
 
 if __name__ == "__main__":
