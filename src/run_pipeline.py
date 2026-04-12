@@ -13,6 +13,7 @@ from analyze_image import (
 from build_bundle import build_bundle
 from extract_exif import extract_exif
 from scan_folder import scan_images
+from summarize_bundle import DEFAULT_TEXT_MODEL, summarize_bundle
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -32,9 +33,14 @@ def main() -> None:
         help="Ollama server base URL",
     )
     parser.add_argument(
-        "--ollama-model",
+        "--vision-model",
         default=DEFAULT_OLLAMA_MODEL,
         help="Ollama vision model name",
+    )
+    parser.add_argument(
+        "--writer-model",
+        default=DEFAULT_TEXT_MODEL,
+        help="Ollama text model name for final travel post writing",
     )
     parser.add_argument(
         "--ollama-timeout-seconds",
@@ -63,7 +69,7 @@ def main() -> None:
         summary_data = analyze_image(
             image_path,
             exif_data,
-            model_name=args.ollama_model,
+            model_name=args.vision_model,
             base_url=args.ollama_base_url,
             timeout_seconds=args.ollama_timeout_seconds,
         )
@@ -72,6 +78,13 @@ def main() -> None:
 
     # 마지막 bundle은 사진 묶음 단위의 스토리 요약을 위해 LLM에 넣을 최종 입력이다.
     bundle = build_bundle(exif_items, summary_items)
+    bundle_summary = summarize_bundle(
+        bundle,
+        model_name=args.writer_model,
+        base_url=args.ollama_base_url,
+        timeout_seconds=args.ollama_timeout_seconds,
+    )
+    bundle["bundle_summary"] = bundle_summary
     _write_json(bundle_output_dir / "bundle.json", bundle)
 
     print(f"Processed {len(images)} image(s)")
