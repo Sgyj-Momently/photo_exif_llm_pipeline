@@ -70,7 +70,8 @@ python3 src/run_pipeline.py \
   --input ./input_photos \
   --output ./output \
   --ollama-base-url http://localhost:11434 \
-  --ollama-model llava
+  --vision-model llava \
+  --writer-model qwen2.5:14b
 ```
 
 ### CLI 옵션
@@ -78,7 +79,8 @@ python3 src/run_pipeline.py \
 - `--input` (필수): 이미지가 들어있는 디렉터리 경로
 - `--output` (필수): 결과 JSON을 저장할 디렉터리 경로
 - `--ollama-base-url`: Ollama 로컬 서버 주소
-- `--ollama-model`: 사용할 비전 모델 이름
+- `--vision-model`: 사진 분석에 사용할 비전 모델 이름
+- `--writer-model`: 최종 여행 게시글 작성에 사용할 텍스트 모델 이름
 - `--ollama-timeout-seconds`: Ollama 요청 타임아웃(초)
 
 ### 테스트 실행
@@ -145,7 +147,14 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
       "photo_summary": {}
     }
   ],
-  "bundle_status": "ready_for_final_llm_summary"
+  "bundle_status": "ready_for_final_llm_summary",
+  "bundle_summary": {
+    "title": "서울 봄 산책 기록",
+    "summary": "도심과 공원을 오가며 보낸 하루 여행",
+    "travel_post": "햇살이 좋은 오후, 공원과 골목을 천천히 걸으며 사진을 남겼다.",
+    "mood": "calm",
+    "summary_status": "ok"
+  }
 }
 ```
 
@@ -158,6 +167,7 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
 - **EXIF가 없으면**: `captured_at: null`, `has_gps: false`, `gps: null`, `exif_status: "missing"`으로 기록합니다.
 - **분석 단계**: 현재 `output/photo_summaries/*`는 로컬 VLM 연동 전이라 `analysis_status: "pending_local_vlm_integration"`으로 저장됩니다.
 - **분석 단계**: 현재는 Ollama 로컬 서버의 `/api/generate`를 호출해 사진별 JSON 요약을 생성합니다.
+- **모델 분리**: 사진 분석은 `--vision-model`, 최종 여행 글 작성은 `--writer-model`로 따로 선택할 수 있습니다.
 - **모델 응답 형식**: 모델이 JSON이 아닌 일반 텍스트를 반환하면 `analysis_status: "error: invalid_model_json"`으로 기록합니다.
 - **서버 호출 실패 시**: `analysis_status: "error: ollama_request_failed (...)"`로 기록하고 파이프라인은 계속 진행합니다.
 
