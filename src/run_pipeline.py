@@ -12,6 +12,7 @@ from analyze_image import (
 )
 from build_bundle import build_bundle
 from extract_exif import extract_exif
+from generate_blog import DEFAULT_CLAUDE_MODEL, generate_blog
 from scan_folder import scan_images
 from summarize_bundle import DEFAULT_TEXT_MODEL, summarize_bundle
 
@@ -47,6 +48,16 @@ def main() -> None:
         type=int,
         default=DEFAULT_OLLAMA_TIMEOUT_SECONDS,
         help="Ollama request timeout in seconds",
+    )
+    parser.add_argument(
+        "--claude-model",
+        default=DEFAULT_CLAUDE_MODEL,
+        help="Claude model for blog generation",
+    )
+    parser.add_argument(
+        "--skip-blog",
+        action="store_true",
+        help="Skip blog generation step",
     )
     args = parser.parse_args()
 
@@ -91,6 +102,12 @@ def main() -> None:
     print(f"EXIF JSON written to: {exif_output_dir}")
     print(f"Summary JSON written to: {summary_output_dir}")
     print(f"Bundle JSON written to: {bundle_output_dir / 'bundle.json'}")
+
+    if not args.skip_blog:
+        blog_content = generate_blog(bundle, model=args.claude_model)
+        blog_path = output_dir / "blog.md"
+        blog_path.write_text(blog_content, encoding="utf-8")
+        print(f"Blog written to: {blog_path}")
 
 
 if __name__ == "__main__":

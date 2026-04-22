@@ -16,6 +16,8 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+블로그 초안까지 생성하려면 `ANTHROPIC_API_KEY` 환경 변수가 필요합니다.
+
 ## 목표
 
 1. 입력 폴더에서 이미지 파일 수집
@@ -37,8 +39,10 @@ photo_exif_llm_pipeline/
 │   ├── analyze_image.py
 │   ├── build_bundle.py
 │   ├── extract_exif.py
+│   ├── generate_blog.py
 │   ├── run_pipeline.py
-│   └── scan_folder.py
+│   ├── scan_folder.py
+│   └── summarize_bundle.py
 └── requirements.txt
 ```
 
@@ -74,6 +78,15 @@ python3 src/run_pipeline.py \
   --writer-model qwen2.5:14b
 ```
 
+```bash
+ANTHROPIC_API_KEY=your-key \
+python3 src/run_pipeline.py \
+  --input ./input_photos \
+  --output ./output \
+  --vision-model qwen2.5vl:7b \
+  --writer-model qwen2.5:14b
+```
+
 ### CLI 옵션
 
 - `--input` (필수): 이미지가 들어있는 디렉터리 경로
@@ -81,6 +94,8 @@ python3 src/run_pipeline.py \
 - `--ollama-base-url`: Ollama 로컬 서버 주소
 - `--vision-model`: 사진 분석에 사용할 비전 모델 이름
 - `--writer-model`: 최종 여행 게시글 작성에 사용할 텍스트 모델 이름
+- `--claude-model`: 선택적 블로그 마크다운 생성에 사용할 Claude 모델 이름
+- `--skip-blog`: `blog.md` 생성 단계를 건너뜀
 - `--ollama-timeout-seconds`: Ollama 요청 타임아웃(초)
 
 ### 테스트 실행
@@ -94,6 +109,7 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
 - `output/exif/`: 사진별 EXIF 추출 결과(JSON)
 - `output/photo_summaries/`: 사진별 분석/요약 결과(JSON) *(현재는 인터페이스 중심)*
 - `output/bundles/`: 최종 bundle(JSON) *(사진 묶음 단위)*
+- `output/blog.md`: Claude 기반 최종 블로그 마크다운 *(선택 생성)*
 
 ### JSON 스키마(예시)
 
@@ -168,6 +184,7 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
 - **분석 단계**: 현재 `output/photo_summaries/*`는 로컬 VLM 연동 전이라 `analysis_status: "pending_local_vlm_integration"`으로 저장됩니다.
 - **분석 단계**: 현재는 Ollama 로컬 서버의 `/api/generate`를 호출해 사진별 JSON 요약을 생성합니다.
 - **모델 분리**: 사진 분석은 `--vision-model`, 최종 여행 글 작성은 `--writer-model`로 따로 선택할 수 있습니다.
+- **블로그 생성 단계**: `bundle_summary`와 사진별 요약을 바탕으로 Claude를 호출해 `blog.md`를 생성합니다.
 - **모델 응답 형식**: 모델이 JSON이 아닌 일반 텍스트를 반환하면 `analysis_status: "error: invalid_model_json"`으로 기록합니다.
 - **서버 호출 실패 시**: `analysis_status: "error: ollama_request_failed (...)"`로 기록하고 파이프라인은 계속 진행합니다.
 

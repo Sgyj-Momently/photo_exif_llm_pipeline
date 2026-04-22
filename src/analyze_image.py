@@ -8,7 +8,7 @@ from urllib import request
 
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
-DEFAULT_OLLAMA_MODEL = "llava"
+DEFAULT_OLLAMA_MODEL = "qwen2.5vl:7b"
 DEFAULT_OLLAMA_TIMEOUT_SECONDS = 60
 
 

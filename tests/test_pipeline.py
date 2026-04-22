@@ -1,7 +1,8 @@
+import json
 import sys
 import unittest
-import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -251,5 +252,53 @@ class SummarizeBundleTest(unittest.TestCase):
         self.assertIn("photo_count", captured["body"]["prompt"])
 
 
+class GenerateBlogTest(unittest.TestCase):
+    def test_프롬프트는_bundle_summary와_photos를_함께_담는다(self) -> None:
+        from generate_blog import _build_prompt
+
+        prompt = _build_prompt(
+            {
+                "bundle_summary": {
+                    "title": "서울 봄 산책 기록",
+                    "summary": "도심과 공원을 오간 하루",
+                },
+                "photos": [
+                    {
+                        "file_name": "IMG_0001.jpg",
+                        "captured_at": "2026-04-01T10:00:00",
+                        "photo_summary": {
+                            "summary": "한강공원 산책",
+                            "subjects": ["river"],
+                            "scene_type": "outdoor",
+                            "ocr_text": ["아메리카노"],
+                        },
+                    }
+                ],
+            }
+        )
+
+        self.assertIn("bundle_summary", prompt)
+        self.assertIn("서울 봄 산책 기록", prompt)
+        self.assertIn("IMG_0001.jpg", prompt)
+        self.assertIn("아메리카노", prompt)
+
+    def test_텍스트_블록이_없으면_오류를_낸다(self) -> None:
+        from generate_blog import _extract_text_content
+
+        with self.assertRaises(ValueError):
+            _extract_text_content([SimpleNamespace(type="tool_use")])
+
+    def test_응답_텍스트_블록을_이어붙인다(self) -> None:
+        from generate_blog import _extract_text_content
+
+        result = _extract_text_content(
+            [
+                SimpleNamespace(type="text", text="# 제목"),
+                SimpleNamespace(type="tool_use"),
+                SimpleNamespace(type="text", text="본문"),
+            ]
+        )
+
+        self.assertEqual(result, "# 제목\n본문")
 if __name__ == "__main__":
     unittest.main()
