@@ -34,6 +34,7 @@ photo_exif_llm_pipeline/
 │   ├── exif/
 │   └── photo_summaries/
 ├── src/
+│   ├── api_server.py
 │   ├── analyze_image.py
 │   ├── build_bundle.py
 │   ├── extract_exif.py
@@ -83,6 +84,45 @@ python3 src/run_pipeline.py \
 - `--writer-model`: 최종 여행 게시글 작성에 사용할 텍스트 모델 이름
 - `--ollama-timeout-seconds`: Ollama 요청 타임아웃(초)
 
+### FastAPI 실행
+
+Spring 오케스트레이터와 연동할 때는 FastAPI 서버로 실행할 수 있다.
+
+```bash
+export PHOTO_INFO_INPUT_ROOT=./input_projects
+export PHOTO_INFO_OUTPUT_ROOT=./output_projects
+export OLLAMA_BASE_URL=http://localhost:11434
+export PHOTO_INFO_VISION_MODEL=llava
+export PHOTO_INFO_WRITER_MODEL=qwen2.5:14b
+export OLLAMA_TIMEOUT_SECONDS=60
+uvicorn api_server:app --app-dir src --reload --port 8100
+```
+
+- Health: `http://127.0.0.1:8100/health`
+- OpenAPI UI: `http://127.0.0.1:8100/docs`
+
+`POST /api/v1/photo-info`는 `project_id`를 받아 내부적으로
+`PHOTO_INFO_INPUT_ROOT/<project_id>`를 입력 폴더로,
+`PHOTO_INFO_OUTPUT_ROOT/<project_id>`를 출력 폴더로 사용한다.
+
+요청 예시:
+
+```json
+{
+  "project_id": "trip-001"
+}
+```
+
+응답 예시:
+
+```json
+{
+  "project_id": "trip-001",
+  "photo_count": 24,
+  "bundle_path": "/absolute/path/to/output_projects/trip-001/bundles/bundle.json"
+}
+```
+
 ### 테스트 실행
 
 ```bash
@@ -112,7 +152,7 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
 }
 ```
 
-`output/photo_summaries/<파일명>.json` *(현재는 placeholder)*
+`output/photo_summaries/<파일명>.json`
 
 ```json
 {
@@ -126,7 +166,7 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
   "location_hint": null,
   "ocr_text": [],
   "confidence": null,
-  "analysis_status": "pending_local_vlm_integration",
+  "analysis_status": "ok",
   "meta": { "captured_at": "2024-01-02T13:04:05", "has_gps": true }
 }
 ```
@@ -165,7 +205,6 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
 - **하위 폴더는 미스캔**: 현재는 입력 폴더 바로 아래(1-depth) 파일만 스캔합니다. (recursive 아님)
 - **EXIF 읽기 실패 시**: 해당 사진의 `output/exif/<파일명>.json`에 `exif_status: "error: ..."`로 기록하고 파이프라인은 계속 진행합니다.
 - **EXIF가 없으면**: `captured_at: null`, `has_gps: false`, `gps: null`, `exif_status: "missing"`으로 기록합니다.
-- **분석 단계**: 현재 `output/photo_summaries/*`는 로컬 VLM 연동 전이라 `analysis_status: "pending_local_vlm_integration"`으로 저장됩니다.
 - **분석 단계**: 현재는 Ollama 로컬 서버의 `/api/generate`를 호출해 사진별 JSON 요약을 생성합니다.
 - **모델 분리**: 사진 분석은 `--vision-model`, 최종 여행 글 작성은 `--writer-model`로 따로 선택할 수 있습니다.
 - **모델 응답 형식**: 모델이 JSON이 아닌 일반 텍스트를 반환하면 `analysis_status: "error: invalid_model_json"`으로 기록합니다.
