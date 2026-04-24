@@ -1,6 +1,7 @@
 import sys
 import unittest
 import json
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ if str(SRC) not in sys.path:
 from analyze_image import analyze_image
 from build_bundle import build_bundle
 from extract_exif import _convert_gps_coordinate, _normalize_datetime
+from run_pipeline import run_pipeline
 
 
 class ExtractExifHelpersTest(unittest.TestCase):
@@ -181,6 +183,52 @@ class BuildBundleTest(unittest.TestCase):
         self.assertEqual(bundle["photos"][0]["photo_summary"], {})
 
 
+class RunPipelineTest(unittest.TestCase):
+    def test_run_pipeline은_핵심_산출물_경로와_사진_수를_반환한다(self) -> None:
+        image_a = Path("input_photos/a.jpg")
+        image_b = Path("input_photos/b.jpg")
+        exif_by_name = {
+            "a.jpg": {
+                "file_name": "a.jpg",
+                "captured_at": "2025-01-01T09:00:00",
+                "has_gps": False,
+                "gps": None,
+                "camera_make": "Apple",
+                "camera_model": "iPhone",
+            },
+            "b.jpg": {
+                "file_name": "b.jpg",
+                "captured_at": "2025-01-02T09:00:00",
+                "has_gps": True,
+                "gps": {"lat": 37.5, "lon": 127.0},
+                "camera_make": "Canon",
+                "camera_model": "R6",
+            },
+        }
+        summary_by_name = {
+            "a.jpg": {"file_name": "a.jpg", "summary": "a summary"},
+            "b.jpg": {"file_name": "b.jpg", "summary": "b summary"},
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "output"
+
+            with patch("run_pipeline.scan_images", return_value=[image_a, image_b]), \
+                patch("run_pipeline.extract_exif", side_effect=lambda path: exif_by_name[path.name]), \
+                patch("run_pipeline.analyze_image", side_effect=lambda path, *_args, **_kwargs: summary_by_name[path.name]), \
+                patch("run_pipeline.summarize_bundle", return_value={"summary_status": "ok", "title": "trip"}):
+                result = run_pipeline("input", output_dir)
+
+            self.assertEqual(result["photo_count"], 2)
+            self.assertTrue(Path(result["bundle_path"]).is_absolute())
+            self.assertTrue(result["bundle_path"].endswith("bundles/bundle.json"))
+            self.assertTrue((output_dir / "exif" / "a.json").exists())
+            self.assertTrue((output_dir / "photo_summaries" / "b.json").exists())
+            bundle = json.loads((output_dir / "bundles" / "bundle.json").read_text(encoding="utf-8"))
+            self.assertEqual(bundle["photo_count"], 2)
+            self.assertEqual(bundle["bundle_summary"]["title"], "trip")
+
+
 class SummarizeBundleTest(unittest.TestCase):
     def test_bundle_요약_응답_json을_결과에_반영한다(self) -> None:
         from summarize_bundle import summarize_bundle
@@ -249,6 +297,45 @@ class SummarizeBundleTest(unittest.TestCase):
         self.assertEqual(captured["timeout"], 33)
         self.assertEqual(captured["body"]["model"], "qwen2.5:14b")
         self.assertIn("photo_count", captured["body"]["prompt"])
+
+
+class PhotoInfoApiServerTest(unittest.TestCase):
+    def test_health는_ok를_반환한다(self) -> None:
+        from api_server import health
+
+        self.assertEqual(health(), {"status": "ok"})
+
+    def test_project_id로_pipeline을_호출하고_응답을_반환한다(self) -> None:
+        from api_server import PhotoInfoRequest, create_photo_info
+
+        with patch("api_server.PROJECT_INPUT_ROOT", Path("/tmp/in")), \
+            patch("api_server.PROJECT_OUTPUT_ROOT", Path("/tmp/out")), \
+            patch(
+                "api_server.run_pipeline",
+                return_value={
+                    "photo_count": 7,
+                    "bundle_path": "/tmp/out/project-001/bundles/bundle.json",
+                },
+            ) as mocked_run_pipeline:
+            response = create_photo_info(PhotoInfoRequest(project_id="project-001"))
+
+        self.assertEqual(response.project_id, "project-001")
+        self.assertEqual(response.photo_count, 7)
+        self.assertEqual(response.bundle_path, "/tmp/out/project-001/bundles/bundle.json")
+        mocked_run_pipeline.assert_called_once()
+        self.assertEqual(mocked_run_pipeline.call_args.kwargs["input_dir"], Path("/tmp/in/project-001"))
+        self.assertEqual(mocked_run_pipeline.call_args.kwargs["output_dir"], Path("/tmp/out/project-001"))
+
+    def test_입력_폴더가_없으면_400_예외로_바꾼다(self) -> None:
+        from api_server import PhotoInfoRequest, create_photo_info
+        from fastapi import HTTPException
+
+        with patch("api_server.run_pipeline", side_effect=FileNotFoundError("Input directory does not exist")):
+            with self.assertRaises(HTTPException) as context:
+                create_photo_info(PhotoInfoRequest(project_id="missing-project"))
+
+        self.assertEqual(context.exception.status_code, 400)
+        self.assertIn("Input directory does not exist", context.exception.detail)
 
 
 if __name__ == "__main__":
