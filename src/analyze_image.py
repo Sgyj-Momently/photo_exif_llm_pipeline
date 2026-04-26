@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib import request
 
+from sensitive_photo_policy import apply_sensitive_photo_policy
+
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
-DEFAULT_OLLAMA_MODEL = "llava"
+DEFAULT_OLLAMA_MODEL = "qwen2.5vl:7b"
 DEFAULT_OLLAMA_TIMEOUT_SECONDS = 60
 
 
@@ -60,7 +62,7 @@ def analyze_image(
             "analysis_status": "ok",
         }
     )
-    return payload
+    return apply_sensitive_photo_policy(payload)
 
 
 def _build_default_payload(path: Path, exif_data: dict[str, Any]) -> dict[str, Any]:
@@ -78,6 +80,12 @@ def _build_default_payload(path: Path, exif_data: dict[str, Any]) -> dict[str, A
         "ocr_text": [],
         "confidence": None,
         "analysis_status": "pending",
+        "exclude_from_public_outputs": False,
+        "privacy": {
+            "sensitive": False,
+            "reasons": [],
+            "action": "allow",
+        },
         # 후속 프롬프트 단계에서 카메라 메타데이터와 이미지 분석 결과를 함께 쓰기 쉽도록
         # 최소한의 EXIF 정보를 분석 결과 옆에 붙여둔다.
         "meta": {

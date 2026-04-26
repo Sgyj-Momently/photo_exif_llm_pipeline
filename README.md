@@ -16,6 +16,8 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+블로그 초안까지 생성하려면 Claude Code CLI가 설치되어 있고 로그인되어 있어야 합니다.
+
 ## 목표
 
 1. 입력 폴더에서 이미지 파일 수집
@@ -37,8 +39,10 @@ photo_exif_llm_pipeline/
 │   ├── analyze_image.py
 │   ├── build_bundle.py
 │   ├── extract_exif.py
+│   ├── generate_blog.py
 │   ├── run_pipeline.py
-│   └── scan_folder.py
+│   ├── scan_folder.py
+│   └── summarize_bundle.py
 └── requirements.txt
 ```
 
@@ -74,6 +78,15 @@ python3 src/run_pipeline.py \
   --writer-model qwen2.5:14b
 ```
 
+```bash
+python3 src/run_pipeline.py \
+  --input ./input_photos \
+  --output ./output \
+  --vision-model qwen2.5vl:7b \
+  --writer-model qwen2.5:14b \
+  --claude-model sonnet
+```
+
 ### CLI 옵션
 
 - `--input` (필수): 이미지가 들어있는 디렉터리 경로
@@ -81,6 +94,11 @@ python3 src/run_pipeline.py \
 - `--ollama-base-url`: Ollama 로컬 서버 주소
 - `--vision-model`: 사진 분석에 사용할 비전 모델 이름
 - `--writer-model`: 최종 여행 게시글 작성에 사용할 텍스트 모델 이름
+- `--claude-model`: 선택적 블로그 마크다운 생성에 사용할 Claude Code CLI 모델 이름
+- `--claude-command`: Claude Code CLI 명령 또는 절대 경로
+- `--claude-timeout-seconds`: 블로그 생성 단계의 Claude Code CLI 실행 제한 시간(초)
+- `--skip-blog`: `blog.md` 생성 단계를 건너뜀
+- `--force`: 기존 EXIF/photo summary 캐시를 무시하고 다시 생성
 - `--ollama-timeout-seconds`: Ollama 요청 타임아웃(초)
 
 ### 테스트 실행
@@ -89,11 +107,46 @@ python3 src/run_pipeline.py \
 PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
 ```
 
+운영 전 표준 검증은 coverage gate까지 포함한 아래 명령을 사용한다.
+
+```bash
+scripts/verify.sh
+```
+
+수동으로 커버리지를 확인하려면:
+
+```bash
+python3 -m coverage run --source=src -m unittest discover -s tests
+python3 -m coverage report -m --fail-under=85
+```
+
 ### 결과물(output) 개요
 
 - `output/exif/`: 사진별 EXIF 추출 결과(JSON)
 - `output/photo_summaries/`: 사진별 분석/요약 결과(JSON) *(현재는 인터페이스 중심)*
 - `output/bundles/`: 최종 bundle(JSON) *(사진 묶음 단위)*
+- `output/blog.md`: Claude 기반 최종 블로그 마크다운 *(선택 생성)*
+- `output/run-report.json`: 실행 설정, 캐시 사용 여부, 산출물 경로, 처리/제외/오류 개수
+
+### 민감정보 이미지 정책
+
+사진 요약의 OCR/summary/location_hint에서 신분증, 주민등록번호, 면허번호, 상세 주소 패턴이 감지되면
+해당 사진은 공개 산출물에서 제외합니다.
+
+- 사진별 summary JSON에는 `privacy.sensitive=true`, `exclude_from_public_outputs=true`를 기록합니다.
+- 민감 OCR과 위치 힌트는 bundle/블로그/그룹화 입력으로 넘어가지 않도록 마스킹합니다.
+- `bundle.json`의 `photos`에는 공개 가능한 사진만 넣고, 제외된 사진은 최소 메타데이터만 `excluded_photos`에 남깁니다.
+- `photo_count`는 공개 산출물 대상 사진 수이며, 원본 개수는 `source_photo_count`, 제외 개수는 `excluded_photo_count`로 확인합니다.
+
+### 신뢰성 정책
+
+파이프라인은 재실행 가능한 로컬 작업을 목표로 아래 규칙을 따른다.
+
+- JSON/Markdown 산출물은 임시 파일에 먼저 쓰고 마지막에 교체해 깨진 부분 파일을 줄인다.
+- 기존 EXIF/photo summary JSON이 계약 검증을 통과하면 캐시로 재사용한다.
+- `--force`를 주면 캐시를 무시하고 사진별 EXIF/summary를 다시 생성한다.
+- EXIF, photo summary, bundle, blog는 코드에서 최소 계약을 검증하고 위반 시 실패시킨다.
+- 실행이 끝나면 `run-report.json`에 캐시 hit/miss, 공개 사진 수, 제외 사진 수, 오류 사진 수, 산출물 경로를 기록한다.
 
 ### JSON 스키마(예시)
 
@@ -168,6 +221,7 @@ PYTHONPYCACHEPREFIX=.pycache python3 -m unittest discover -s tests
 - **분석 단계**: 현재 `output/photo_summaries/*`는 로컬 VLM 연동 전이라 `analysis_status: "pending_local_vlm_integration"`으로 저장됩니다.
 - **분석 단계**: 현재는 Ollama 로컬 서버의 `/api/generate`를 호출해 사진별 JSON 요약을 생성합니다.
 - **모델 분리**: 사진 분석은 `--vision-model`, 최종 여행 글 작성은 `--writer-model`로 따로 선택할 수 있습니다.
+- **블로그 생성 단계**: `bundle_summary`와 사진별 요약을 바탕으로 Claude Code CLI를 `--print` 모드로 호출해 `blog.md`를 생성합니다.
 - **모델 응답 형식**: 모델이 JSON이 아닌 일반 텍스트를 반환하면 `analysis_status: "error: invalid_model_json"`으로 기록합니다.
 - **서버 호출 실패 시**: `analysis_status: "error: ollama_request_failed (...)"`로 기록하고 파이프라인은 계속 진행합니다.
 
