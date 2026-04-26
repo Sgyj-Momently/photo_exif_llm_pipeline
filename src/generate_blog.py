@@ -1,34 +1,57 @@
 from __future__ import annotations
 
 import json
-import os
+import subprocess
+from collections.abc import Callable
 from typing import Any
 
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-6"
+DEFAULT_CLAUDE_COMMAND = "claude"
+DEFAULT_CLAUDE_MODEL = "sonnet"
+DEFAULT_CLAUDE_TIMEOUT_SECONDS = 300
+
+ClaudeRunner = Callable[[list[str], str, int], str]
 
 
 def generate_blog(
     bundle: dict[str, Any],
     model: str = DEFAULT_CLAUDE_MODEL,
-    api_key: str | None = None,
+    cli_command: str = DEFAULT_CLAUDE_COMMAND,
+    timeout_seconds: int = DEFAULT_CLAUDE_TIMEOUT_SECONDS,
+    runner: ClaudeRunner | None = None,
 ) -> str:
-    """bundle JSON을 Claude API에 넘겨 블로그 포스트 마크다운을 생성한다."""
+    """bundle JSON을 Claude Code CLI에 넘겨 블로그 포스트 마크다운을 생성한다."""
 
-    resolved_api_key = api_key or os.environ.get("ANTHROPIC_API_KEY")
-    if not resolved_api_key:
-        raise ValueError("ANTHROPIC_API_KEY is required to generate a blog post.")
-
-    import anthropic
-
-    client = anthropic.Anthropic(api_key=resolved_api_key)
     prompt = _build_prompt(bundle)
+    command = [cli_command, "--print", "--model", model]
+    resolved_runner = runner or _run_claude_cli
+    response = resolved_runner(command, prompt, timeout_seconds)
+    if not response.strip():
+        raise ValueError("Claude CLI response did not contain any text content.")
+    return response.strip()
 
-    message = client.messages.create(
-        model=model,
-        max_tokens=4096,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return _extract_text_content(message.content)
+
+def _run_claude_cli(command: list[str], prompt: str, timeout_seconds: int) -> str:
+    """Claude Code CLI를 비대화형 모드로 실행하고 stdout을 반환한다."""
+
+    try:
+        completed = subprocess.run(
+            command,
+            input=prompt,
+            text=True,
+            capture_output=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except FileNotFoundError as exception:
+        raise RuntimeError("Claude CLI command was not found. Install or log in to Claude Code CLI.") from exception
+    except subprocess.TimeoutExpired as exception:
+        raise RuntimeError(f"Claude CLI timed out after {timeout_seconds}s.") from exception
+
+    if completed.returncode != 0:
+        stderr = completed.stderr.strip()
+        detail = f": {stderr}" if stderr else ""
+        raise RuntimeError(f"Claude CLI failed with exit code {completed.returncode}{detail}")
+    return completed.stdout
 
 
 def _build_prompt(bundle: dict[str, Any]) -> str:
@@ -66,16 +89,3 @@ photos:
 - 제목, 소제목, 본문 단락을 적절히 나눌 것
 - 마지막에 총평이나 추천 한 줄로 마무리할 것
 """.strip()
-
-
-def _extract_text_content(content_blocks: list[Any]) -> str:
-    """Claude 응답 블록 중 텍스트만 이어 붙여 최종 마크다운으로 만든다."""
-
-    text_blocks = [
-        block.text
-        for block in content_blocks
-        if getattr(block, "type", None) == "text" and getattr(block, "text", None)
-    ]
-    if not text_blocks:
-        raise ValueError("Claude response did not contain any text content.")
-    return "\n".join(text_blocks)
