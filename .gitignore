@@ -6,6 +6,7 @@ __pycache__/
 # Local data / outputs
 input_photos/
 output/
+tests/sample_images/
 
 # Test / coverage artifacts
 .pytest_cache/
