@@ -490,6 +490,19 @@ class ScanFolderTest(unittest.TestCase):
 
         self.assertEqual([path.name for path in result], ["a.JPG", "c.webp"])
 
+    def test_지원하는_동영상_확장자만_정렬해서_반환한다(self) -> None:
+        from scan_folder import scan_videos
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "b.txt").write_text("ignore", encoding="utf-8")
+            (root / "a.MP4").write_bytes(b"video")
+            (root / "c.mov").write_bytes(b"video")
+
+            result = scan_videos(str(root))
+
+        self.assertEqual([path.name for path in result], ["a.MP4", "c.mov"])
+
     def test_입력_폴더가_없으면_오류를_낸다(self) -> None:
         from scan_folder import scan_images
 
@@ -647,6 +660,86 @@ class RunPipelineTest(unittest.TestCase):
         self.assertEqual(report["cache"]["exif_hits"], 0)
         self.assertEqual(report["cache"]["summary_hits"], 0)
 
+    def test_pipeline은_동영상_대표프레임을_분석해_bundle에_원본_동영상으로_남긴다(self) -> None:
+        import run_pipeline as pipeline
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            input_dir = root / "input"
+            output_dir = root / "output"
+            input_dir.mkdir()
+            video_path = input_dir / "clip.mp4"
+            video_path.write_bytes(b"fake-video")
+            frame_paths = [
+                output_dir / "video_frames" / "clip__video" / "frame-0001.jpg",
+                output_dir / "video_frames" / "clip__video" / "frame-0002.jpg",
+            ]
+            args = SimpleNamespace(
+                input=str(input_dir),
+                output=str(output_dir),
+                ollama_base_url="http://ollama.test",
+                vision_model="vision",
+                writer_model="writer",
+                ollama_timeout_seconds=3,
+                claude_model="sonnet",
+                claude_command="claude",
+                claude_timeout_seconds=4,
+                ffmpeg_command="ffmpeg",
+                video_frame_second=1.0,
+                video_frame_count=2,
+                video_frame_interval_seconds=3.0,
+                skip_blog=True,
+                force=True,
+            )
+
+            def fake_analyze(frame_path, *_args, **_kwargs):
+                return {
+                    "file_name": frame_path.name,
+                    "file_path": str(frame_path),
+                    "summary": f"{frame_path.name} 장면",
+                    "subjects": ["dessert", frame_path.stem],
+                    "scene_type": "bakery",
+                    "activity": None,
+                    "time_of_day_estimate": None,
+                    "location_hint": "ETOILE",
+                    "ocr_text": [],
+                    "confidence": 0.8,
+                    "analysis_status": "ok",
+                    "exclude_from_public_outputs": False,
+                    "privacy": {"sensitive": False, "reasons": [], "action": "allow"},
+                    "meta": {"captured_at": None, "has_gps": False},
+                }
+
+            with patch.object(pipeline, "extract_representative_frames", return_value=frame_paths) as extract_frame_mock, \
+                patch.object(
+                    pipeline,
+                    "analyze_image",
+                    side_effect=fake_analyze,
+                ) as analyze_image_mock, patch.object(
+                    pipeline,
+                    "summarize_bundle",
+                    return_value={"summary_status": "ok"},
+                ):
+                pipeline.run_pipeline(args)
+
+            report = json.loads((output_dir / "run-report.json").read_text(encoding="utf-8"))
+            bundle = json.loads((output_dir / "bundles" / "bundle.json").read_text(encoding="utf-8"))
+
+        extract_frame_mock.assert_called_once()
+        self.assertEqual(analyze_image_mock.call_count, 2)
+        self.assertEqual(report["source_video_count"], 1)
+        self.assertEqual(report["processed_video_count"], 1)
+        self.assertEqual(report["processed_media_count"], 1)
+        self.assertEqual(bundle["source_video_count"], 1)
+        self.assertEqual(bundle["photos"][0]["file_name"], "clip.mp4")
+        self.assertEqual(bundle["photos"][0]["source_type"], "video")
+        self.assertEqual(bundle["photos"][0]["representative_frame_path"], str(frame_paths[0]))
+        self.assertEqual(bundle["photos"][0]["representative_frame_paths"], [str(path) for path in frame_paths])
+        self.assertEqual(bundle["photos"][0]["photo_summary"]["meta"]["source_type"], "video")
+        self.assertEqual(bundle["photos"][0]["photo_summary"]["meta"]["frame_summary_count"], 2)
+        self.assertIn("frame-0001.jpg 장면", bundle["photos"][0]["photo_summary"]["summary"])
+        self.assertIn("frame-0002.jpg 장면", bundle["photos"][0]["photo_summary"]["summary"])
+
     def test_pipeline은_실패해도_report를_남긴다(self) -> None:
         import run_pipeline as pipeline
 
@@ -679,6 +772,95 @@ class RunPipelineTest(unittest.TestCase):
         self.assertEqual(report["status"], "failed")
         self.assertEqual(report["error"]["type"], "RuntimeError")
         self.assertIn("camera metadata failed", report["error"]["message"])
+
+
+class ExtractVideoFramesTest(unittest.TestCase):
+    def test_ffmpeg_명령으로_대표프레임을_추출한다(self) -> None:
+        from extract_video_frames import extract_representative_frame
+
+        captured = {}
+
+        def fake_run(command, capture_output, text, check):
+            captured["command"] = command
+            captured["capture_output"] = capture_output
+            captured["text"] = text
+            captured["check"] = check
+            Path(command[-1]).parent.mkdir(parents=True, exist_ok=True)
+            Path(command[-1]).write_bytes(b"jpeg")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video")
+            output = root / "frames"
+            with patch("subprocess.run", side_effect=fake_run):
+                frame = extract_representative_frame(video, output, ffmpeg_command="ffmpeg-test", frame_second=2.5)
+
+        self.assertEqual(frame.name, "frame-0001.jpg")
+        self.assertEqual(captured["command"][0], "ffmpeg-test")
+        self.assertIn("-ss", captured["command"])
+        self.assertIn("2.5", captured["command"])
+
+    def test_ffmpeg_명령으로_여러_대표프레임을_추출한다(self) -> None:
+        from extract_video_frames import extract_representative_frames
+
+        commands = []
+
+        def fake_run(command, capture_output, text, check):
+            commands.append(command)
+            Path(command[-1]).parent.mkdir(parents=True, exist_ok=True)
+            Path(command[-1]).write_bytes(b"jpeg")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video")
+            output = root / "frames"
+            with patch("subprocess.run", side_effect=fake_run):
+                frames = extract_representative_frames(
+                    video,
+                    output,
+                    ffmpeg_command="ffmpeg-test",
+                    first_frame_second=1.0,
+                    frame_count=3,
+                    frame_interval_seconds=4.0,
+                )
+
+        self.assertEqual([frame.name for frame in frames], ["frame-0001.jpg", "frame-0002.jpg", "frame-0003.jpg"])
+        self.assertEqual([command[command.index("-ss") + 1] for command in commands], ["1.0", "5.0", "9.0"])
+
+    def test_짧은_동영상은_일부_프레임만_성공해도_진행한다(self) -> None:
+        from extract_video_frames import extract_representative_frames
+
+        def fake_run(command, capture_output, text, check):
+            if command[-1].endswith("frame-0001.jpg"):
+                Path(command[-1]).parent.mkdir(parents=True, exist_ok=True)
+                Path(command[-1]).write_bytes(b"jpeg")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="past duration")
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video")
+            with patch("subprocess.run", side_effect=fake_run):
+                frames = extract_representative_frames(video, root / "frames", frame_count=3)
+
+        self.assertEqual([frame.name for frame in frames], ["frame-0001.jpg"])
+
+    def test_ffmpeg_실패는_명확한_오류를_낸다(self) -> None:
+        from extract_video_frames import extract_representative_frame
+
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video")
+            completed = SimpleNamespace(returncode=1, stdout="", stderr="invalid data")
+            with patch("subprocess.run", return_value=completed):
+                with self.assertRaisesRegex(RuntimeError, "ffmpeg failed"):
+                    extract_representative_frame(video, root / "frames")
 
 
 class SummarizeBundleTest(unittest.TestCase):

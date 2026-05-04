@@ -17,11 +17,14 @@ def build_bundle(exif_items: list[dict[str, Any]], summary_items: list[dict[str,
     for exif_item in sorted(exif_items, key=lambda item: item.get("captured_at") or ""):
         merged = {
             "file_name": exif_item["file_name"],
+            "source_type": exif_item.get("source_type", "image"),
             "captured_at": exif_item.get("captured_at"),
             "has_gps": exif_item.get("has_gps"),
             "gps": exif_item.get("gps"),
             "camera_make": exif_item.get("camera_make"),
             "camera_model": exif_item.get("camera_model"),
+            "representative_frame_path": exif_item.get("representative_frame_path"),
+            "representative_frame_paths": exif_item.get("representative_frame_paths"),
             "photo_summary": summary_by_name.get(exif_item["file_name"], {}),
         }
         if merged["photo_summary"].get("exclude_from_public_outputs"):
@@ -32,6 +35,8 @@ def build_bundle(exif_items: list[dict[str, Any]], summary_items: list[dict[str,
     return {
         "photo_count": len(photos),
         "source_photo_count": len(exif_items),
+        "source_media_count": len(exif_items),
+        "source_video_count": sum(1 for item in exif_items if item.get("source_type") == "video"),
         "excluded_photo_count": len(excluded_photos),
         "photos": photos,
         "excluded_photos": excluded_photos,

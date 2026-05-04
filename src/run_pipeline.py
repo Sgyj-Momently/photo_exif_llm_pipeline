@@ -15,6 +15,13 @@ from analyze_image import (
 )
 from build_bundle import build_bundle
 from extract_exif import extract_exif
+from extract_video_frames import (
+    DEFAULT_FFMPEG_COMMAND,
+    DEFAULT_VIDEO_FRAME_COUNT,
+    DEFAULT_VIDEO_FRAME_INTERVAL_SECONDS,
+    DEFAULT_VIDEO_FRAME_SECOND,
+    extract_representative_frames,
+)
 from generate_blog import (
     DEFAULT_CLAUDE_COMMAND,
     DEFAULT_CLAUDE_MODEL,
@@ -27,7 +34,7 @@ from pipeline_contract import (
     validate_exif_payload,
     validate_photo_summary,
 )
-from scan_folder import scan_images
+from scan_folder import scan_images, scan_videos
 from summarize_bundle import DEFAULT_TEXT_MODEL, summarize_bundle
 
 _IMAGE_PROCESSING_MAX_WORKERS = 4
@@ -146,6 +153,187 @@ def _process_single_image(
     return exif_data, summary_data, report_steps, cache_updates
 
 
+def _video_cache_stem(video_path: Path) -> str:
+    """동영상 캐시 파일명이 같은 stem의 이미지와 충돌하지 않게 만든다."""
+
+    return f"{video_path.stem}__video"
+
+
+def _video_exif_payload(video_path: Path, frame_paths: list[Path]) -> dict[str, Any]:
+    """동영상 원본을 bundle에 넣기 위한 최소 메타데이터를 만든다."""
+
+    representative_frame_path = str(frame_paths[0]) if frame_paths else None
+    return {
+        "file_name": video_path.name,
+        "file_path": str(video_path),
+        "captured_at": None,
+        "has_gps": False,
+        "gps": None,
+        "camera_make": None,
+        "camera_model": None,
+        "exif_status": "video_frame_extracted",
+        "source_type": "video",
+        "representative_frame_path": representative_frame_path,
+        "representative_frame_paths": [str(path) for path in frame_paths],
+    }
+
+
+def _merge_video_frame_summaries(
+    frame_summaries: list[dict[str, Any]],
+    video_path: Path,
+    frame_paths: list[Path],
+) -> dict[str, Any]:
+    """여러 대표 프레임 분석 결과를 동영상 원본 기준의 요약 계약으로 병합한다."""
+
+    first = frame_summaries[0]
+    summaries = [
+        str(item.get("summary")).strip()
+        for item in frame_summaries
+        if item.get("summary") is not None and str(item.get("summary")).strip()
+    ]
+    subjects: list[str] = []
+    ocr_text: list[str] = []
+    for item in frame_summaries:
+        for subject in item.get("subjects") or []:
+            if subject not in subjects:
+                subjects.append(subject)
+        for text in item.get("ocr_text") or []:
+            if text not in ocr_text:
+                ocr_text.append(text)
+
+    error_statuses = [
+        str(item.get("analysis_status"))
+        for item in frame_summaries
+        if str(item.get("analysis_status", "")).startswith("error:")
+    ]
+    analysis_status = "ok" if not error_statuses else "; ".join(error_statuses)
+    confidence_values = [
+        item.get("confidence")
+        for item in frame_summaries
+        if isinstance(item.get("confidence"), int | float)
+    ]
+    confidence = round(sum(confidence_values) / len(confidence_values), 3) if confidence_values else first.get("confidence")
+
+    adapted = dict(first)
+    adapted["file_name"] = video_path.name
+    adapted["file_path"] = str(video_path)
+    adapted["summary"] = " / ".join(summaries) if summaries else first.get("summary")
+    adapted["subjects"] = subjects
+    adapted["ocr_text"] = ocr_text
+    adapted["confidence"] = confidence
+    adapted["analysis_status"] = analysis_status
+    adapted["exclude_from_public_outputs"] = any(
+        bool(item.get("exclude_from_public_outputs")) for item in frame_summaries
+    )
+    adapted["privacy"] = _merge_video_privacy(frame_summaries)
+    meta = dict(adapted.get("meta") or {})
+    meta["source_type"] = "video"
+    meta["representative_frame_path"] = str(frame_paths[0]) if frame_paths else None
+    meta["representative_frame_paths"] = [str(path) for path in frame_paths]
+    meta["representative_frame_file_names"] = [path.name for path in frame_paths]
+    meta["frame_summary_count"] = len(frame_summaries)
+    adapted["meta"] = meta
+    return adapted
+
+
+def _merge_video_privacy(frame_summaries: list[dict[str, Any]]) -> dict[str, Any]:
+    """프레임별 민감정보 판단을 동영상 단위 민감정보 판단으로 합친다."""
+
+    sensitive = any(bool((item.get("privacy") or {}).get("sensitive")) for item in frame_summaries)
+    reasons: list[str] = []
+    for item in frame_summaries:
+        for reason in (item.get("privacy") or {}).get("reasons") or []:
+            if reason not in reasons:
+                reasons.append(reason)
+    return {
+        "sensitive": sensitive,
+        "reasons": reasons,
+        "action": "exclude_from_public_outputs" if sensitive else "allow",
+    }
+
+
+def _process_single_video(
+    video_path: Path,
+    args: argparse.Namespace,
+    exif_output_dir: Path,
+    summary_output_dir: Path,
+    video_frame_output_dir: Path,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], dict[str, int]]:
+    """동영상 대표 프레임을 추출하고 기존 이미지 분석기를 이용해 요약한다."""
+
+    report_steps: list[dict[str, Any]] = []
+    cache_updates = {"exif_hits": 0, "exif_misses": 0, "summary_hits": 0, "summary_misses": 0}
+    cache_stem = _video_cache_stem(video_path)
+    frame_dir = video_frame_output_dir / cache_stem
+    frame_paths = extract_representative_frames(
+        video_path,
+        frame_dir,
+        ffmpeg_command=args.ffmpeg_command,
+        first_frame_second=args.video_frame_second,
+        frame_count=args.video_frame_count,
+        frame_interval_seconds=args.video_frame_interval_seconds,
+        force=args.force,
+    )
+    report_steps.append({
+        "name": "video_frames",
+        "status": "generated",
+        "video": str(video_path),
+        "paths": [str(path) for path in frame_paths],
+    })
+
+    exif_path = exif_output_dir / f"{cache_stem}.json"
+    summary_path = summary_output_dir / f"{cache_stem}.json"
+
+    exif_data = None
+    if not args.force:
+        exif_data, cache_errors = _read_valid_json(exif_path, validate_exif_payload)
+        if exif_data is not None:
+            cache_updates["exif_hits"] += 1
+            report_steps.append({"name": "video_metadata", "status": "cache_hit", "video": str(video_path), "path": str(exif_path)})
+        else:
+            cache_updates["exif_misses"] += 1
+            report_steps.append({"name": "video_metadata", "status": "cache_miss", "video": str(video_path), "path": str(exif_path), "reasons": cache_errors})
+    if exif_data is None:
+        exif_data = _video_exif_payload(video_path, frame_paths)
+        _raise_contract_error("video metadata", validate_exif_payload(exif_data))
+        _write_json(exif_path, exif_data)
+        report_steps.append({"name": "video_metadata", "status": "generated", "video": str(video_path), "path": str(exif_path)})
+
+    summary_data = None
+    if not args.force:
+        summary_data, cache_errors = _read_valid_json(summary_path, validate_photo_summary)
+        if summary_data is not None:
+            cache_updates["summary_hits"] += 1
+            report_steps.append({"name": "video_summary", "status": "cache_hit", "video": str(video_path), "path": str(summary_path)})
+        else:
+            cache_updates["summary_misses"] += 1
+            report_steps.append({"name": "video_summary", "status": "cache_miss", "video": str(video_path), "path": str(summary_path), "reasons": cache_errors})
+    if summary_data is None:
+        frame_summaries = [
+            analyze_image(
+                frame_path,
+                exif_data,
+                model_name=args.vision_model,
+                base_url=args.ollama_base_url,
+                timeout_seconds=args.ollama_timeout_seconds,
+            )
+            for frame_path in frame_paths
+        ]
+        summary_data = _merge_video_frame_summaries(frame_summaries, video_path, frame_paths)
+        _raise_contract_error("video summary", validate_photo_summary(summary_data))
+        _write_json(summary_path, summary_data)
+        report_steps.append({
+            "name": "video_summary",
+            "status": "generated",
+            "video": str(video_path),
+            "path": str(summary_path),
+            "analysis_status": summary_data["analysis_status"],
+            "excluded": summary_data["exclude_from_public_outputs"],
+        })
+
+    return exif_data, summary_data, report_steps, cache_updates
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Extract photo EXIF data and build summary bundle.")
     parser.add_argument("--input", required=True, help="Directory containing images")
@@ -188,6 +376,29 @@ def main() -> None:
         help="Claude Code CLI timeout in seconds for blog generation",
     )
     parser.add_argument(
+        "--ffmpeg-command",
+        default=DEFAULT_FFMPEG_COMMAND,
+        help="ffmpeg command or absolute path for extracting representative video frames",
+    )
+    parser.add_argument(
+        "--video-frame-second",
+        type=float,
+        default=DEFAULT_VIDEO_FRAME_SECOND,
+        help="First second offset used when extracting representative frames from each video",
+    )
+    parser.add_argument(
+        "--video-frame-count",
+        type=int,
+        default=DEFAULT_VIDEO_FRAME_COUNT,
+        help="Maximum representative frame count to extract from each video",
+    )
+    parser.add_argument(
+        "--video-frame-interval-seconds",
+        type=float,
+        default=DEFAULT_VIDEO_FRAME_INTERVAL_SECONDS,
+        help="Interval between representative video frame extraction offsets",
+    )
+    parser.add_argument(
         "--skip-blog",
         action="store_true",
         help="Skip blog generation step",
@@ -210,9 +421,11 @@ def run_pipeline(args: argparse.Namespace) -> None:
     exif_output_dir = output_dir / "exif"
     summary_output_dir = output_dir / "photo_summaries"
     bundle_output_dir = output_dir / "bundles"
+    video_frame_output_dir = output_dir / "video_frames"
     report_path = output_dir / "run-report.json"
 
     images = scan_images(args.input)
+    videos = scan_videos(args.input)
     report: dict[str, Any] = {
         "status": "running",
         "input": str(Path(args.input)),
@@ -220,7 +433,11 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "force": args.force,
         "skip_blog": args.skip_blog,
         "source_photo_count": len(images),
+        "source_video_count": len(videos),
+        "source_media_count": len(images) + len(videos),
         "processed_photo_count": 0,
+        "processed_video_count": 0,
+        "processed_media_count": 0,
         "public_photo_count": 0,
         "excluded_photo_count": 0,
         "error_photo_count": 0,
@@ -233,6 +450,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "artifacts": {
             "exif_dir": str(exif_output_dir),
             "summary_dir": str(summary_output_dir),
+            "video_frame_dir": str(video_frame_output_dir),
             "bundle_path": str(bundle_output_dir / "bundle.json"),
             "blog_path": None,
             "report_path": str(report_path),
@@ -245,8 +463,10 @@ def run_pipeline(args: argparse.Namespace) -> None:
             args=args,
             report=report,
             images=images,
+            videos=videos,
             exif_output_dir=exif_output_dir,
             summary_output_dir=summary_output_dir,
+            video_frame_output_dir=video_frame_output_dir,
             bundle_output_dir=bundle_output_dir,
             output_dir=output_dir,
         )
@@ -271,8 +491,10 @@ def _run_pipeline_steps(
     args: argparse.Namespace,
     report: dict[str, Any],
     images: list[Path],
+    videos: list[Path],
     exif_output_dir: Path,
     summary_output_dir: Path,
+    video_frame_output_dir: Path,
     bundle_output_dir: Path,
     output_dir: Path,
 ) -> None:
@@ -305,6 +527,20 @@ def _run_pipeline_steps(
             for key, val in cache_updates.items():
                 report["cache"][key] += val
 
+    for video in videos:
+        exif_data, summary_data, steps, cache_updates = _process_single_video(
+            video,
+            args,
+            exif_output_dir,
+            summary_output_dir,
+            video_frame_output_dir,
+        )
+        exif_items.append(exif_data)
+        summary_items.append(summary_data)
+        report["steps"].extend(steps)
+        for key, val in cache_updates.items():
+            report["cache"][key] += val
+
     # 마지막 bundle은 사진 묶음 단위의 스토리 요약을 위해 LLM에 넣을 최종 입력이다.
     bundle = build_bundle(exif_items, summary_items)
     _raise_contract_error("bundle", validate_bundle(bundle))
@@ -317,7 +553,9 @@ def _run_pipeline_steps(
     bundle["bundle_summary"] = bundle_summary
     _raise_contract_error("bundle", validate_bundle(bundle))
     _write_json(bundle_output_dir / "bundle.json", bundle)
-    report["processed_photo_count"] = len(summary_items)
+    report["processed_photo_count"] = len(images)
+    report["processed_video_count"] = len(videos)
+    report["processed_media_count"] = len(summary_items)
     report["public_photo_count"] = bundle["photo_count"]
     report["excluded_photo_count"] = bundle["excluded_photo_count"]
     report["error_photo_count"] = sum(
@@ -331,7 +569,7 @@ def _run_pipeline_steps(
         summary_status=bundle_summary["summary_status"],
     )
 
-    print(f"Processed {len(images)} image(s)")
+    print(f"Processed {len(images)} image(s), {len(videos)} video(s)")
     print(f"EXIF JSON written to: {exif_output_dir}")
     print(f"Summary JSON written to: {summary_output_dir}")
     print(f"Bundle JSON written to: {bundle_output_dir / 'bundle.json'}")
