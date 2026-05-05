@@ -37,7 +37,7 @@ from pipeline_contract import (
 from scan_folder import scan_images, scan_videos
 from summarize_bundle import DEFAULT_TEXT_MODEL, summarize_bundle
 
-_IMAGE_PROCESSING_MAX_WORKERS = 4
+_DEFAULT_ANALYSIS_CONCURRENCY = 4
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -309,16 +309,7 @@ def _process_single_video(
             cache_updates["summary_misses"] += 1
             report_steps.append({"name": "video_summary", "status": "cache_miss", "video": str(video_path), "path": str(summary_path), "reasons": cache_errors})
     if summary_data is None:
-        frame_summaries = [
-            analyze_image(
-                frame_path,
-                exif_data,
-                model_name=args.vision_model,
-                base_url=args.ollama_base_url,
-                timeout_seconds=args.ollama_timeout_seconds,
-            )
-            for frame_path in frame_paths
-        ]
+        frame_summaries = _analyze_video_frames(frame_paths, exif_data, args)
         summary_data = _merge_video_frame_summaries(frame_summaries, video_path, frame_paths)
         _raise_contract_error("video summary", validate_photo_summary(summary_data))
         _write_json(summary_path, summary_data)
@@ -332,6 +323,52 @@ def _process_single_video(
         })
 
     return exif_data, summary_data, report_steps, cache_updates
+
+
+def _analysis_concurrency(args: argparse.Namespace) -> int:
+    """이미지/프레임 분석 동시 실행 개수를 안전한 범위로 보정한다."""
+
+    raw = getattr(args, "analysis_concurrency", _DEFAULT_ANALYSIS_CONCURRENCY)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = _DEFAULT_ANALYSIS_CONCURRENCY
+    return max(1, min(value, 16))
+
+
+def _bounded_worker_count(args: argparse.Namespace, item_count: int) -> int:
+    """작업 수와 설정값을 함께 고려한 ThreadPool worker 수를 계산한다."""
+
+    return max(1, min(_analysis_concurrency(args), item_count))
+
+
+def _analyze_video_frames(
+    frame_paths: list[Path],
+    exif_data: dict[str, Any],
+    args: argparse.Namespace,
+) -> list[dict[str, Any]]:
+    """동영상 대표 프레임을 제한된 worker pool로 분석하고 원래 순서로 반환한다."""
+
+    if not frame_paths:
+        return []
+
+    results_by_index: dict[int, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=_bounded_worker_count(args, len(frame_paths))) as executor:
+        future_to_index = {
+            executor.submit(
+                analyze_image,
+                frame_path,
+                exif_data,
+                model_name=args.vision_model,
+                base_url=args.ollama_base_url,
+                timeout_seconds=args.ollama_timeout_seconds,
+            ): i
+            for i, frame_path in enumerate(frame_paths)
+        }
+        for future in as_completed(future_to_index):
+            results_by_index[future_to_index[future]] = future.result()
+
+    return [results_by_index[i] for i in range(len(frame_paths))]
 
 
 def main() -> None:
@@ -399,6 +436,12 @@ def main() -> None:
         help="Interval between representative video frame extraction offsets",
     )
     parser.add_argument(
+        "--analysis-concurrency",
+        type=int,
+        default=_DEFAULT_ANALYSIS_CONCURRENCY,
+        help="Maximum concurrent image/frame analysis requests",
+    )
+    parser.add_argument(
         "--skip-blog",
         action="store_true",
         help="Skip blog generation step",
@@ -432,6 +475,7 @@ def run_pipeline(args: argparse.Namespace) -> None:
         "output": str(output_dir),
         "force": args.force,
         "skip_blog": args.skip_blog,
+        "analysis_concurrency": _analysis_concurrency(args),
         "source_photo_count": len(images),
         "source_video_count": len(videos),
         "source_media_count": len(images) + len(videos),
@@ -504,7 +548,7 @@ def _run_pipeline_steps(
     summary_items: list[dict[str, Any]] = []
 
     if images:
-        max_workers = min(_IMAGE_PROCESSING_MAX_WORKERS, len(images))
+        max_workers = _bounded_worker_count(args, len(images))
         results_by_index: dict[int, tuple] = {}
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
