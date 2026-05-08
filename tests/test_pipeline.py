@@ -511,6 +511,33 @@ class ScanFolderTest(unittest.TestCase):
 
 
 class RunPipelineTest(unittest.TestCase):
+    def test_analysis_concurrency는_안전한_범위로_보정한다(self) -> None:
+        import run_pipeline as pipeline
+
+        self.assertEqual(pipeline._analysis_concurrency(SimpleNamespace(analysis_concurrency=0)), 1)
+        self.assertEqual(pipeline._analysis_concurrency(SimpleNamespace(analysis_concurrency=99)), 16)
+        self.assertEqual(pipeline._analysis_concurrency(SimpleNamespace(analysis_concurrency="bad")), 4)
+        self.assertEqual(pipeline._bounded_worker_count(SimpleNamespace(analysis_concurrency=8), 3), 3)
+
+    def test_동영상_프레임_분석은_병렬_완료순서와_무관하게_원래_순서를_유지한다(self) -> None:
+        import run_pipeline as pipeline
+
+        args = SimpleNamespace(
+            vision_model="vision",
+            ollama_base_url="http://ollama.test",
+            ollama_timeout_seconds=3,
+            analysis_concurrency=2,
+        )
+        frame_paths = [Path("frame-0001.jpg"), Path("frame-0002.jpg")]
+
+        def fake_analyze(frame_path, *_args, **_kwargs):
+            return {"file_name": frame_path.name}
+
+        with patch.object(pipeline, "analyze_image", side_effect=fake_analyze):
+            summaries = pipeline._analyze_video_frames(frame_paths, {"has_gps": False}, args)
+
+        self.assertEqual([summary["file_name"] for summary in summaries], ["frame-0001.jpg", "frame-0002.jpg"])
+
     def test_pipeline은_캐시를_재사용하고_report를_남긴다(self) -> None:
         import run_pipeline as pipeline
 
@@ -585,6 +612,7 @@ class RunPipelineTest(unittest.TestCase):
             bundle = json.loads((output_dir / "bundles" / "bundle.json").read_text(encoding="utf-8"))
 
         self.assertEqual(report["status"], "completed")
+        self.assertEqual(report["analysis_concurrency"], 4)
         self.assertEqual(report["cache"]["exif_hits"], 1)
         self.assertEqual(report["cache"]["summary_hits"], 1)
         self.assertEqual(report["public_photo_count"], 1)
@@ -688,6 +716,7 @@ class RunPipelineTest(unittest.TestCase):
                 video_frame_second=1.0,
                 video_frame_count=2,
                 video_frame_interval_seconds=3.0,
+                analysis_concurrency=2,
                 skip_blog=True,
                 force=True,
             )
@@ -728,6 +757,7 @@ class RunPipelineTest(unittest.TestCase):
         extract_frame_mock.assert_called_once()
         self.assertEqual(analyze_image_mock.call_count, 2)
         self.assertEqual(report["source_video_count"], 1)
+        self.assertEqual(report["analysis_concurrency"], 2)
         self.assertEqual(report["processed_video_count"], 1)
         self.assertEqual(report["processed_media_count"], 1)
         self.assertEqual(bundle["source_video_count"], 1)

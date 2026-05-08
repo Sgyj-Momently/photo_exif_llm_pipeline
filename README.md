@@ -103,6 +103,7 @@ python3 src/run_pipeline.py \
 - `--video-frame-second`: 동영상에서 첫 대표 프레임을 추출할 초 단위 오프셋
 - `--video-frame-count`: 동영상마다 추출을 시도할 최대 대표 프레임 수
 - `--video-frame-interval-seconds`: 대표 프레임 추출 시점 간격(초)
+- `--analysis-concurrency`: 사진/동영상 대표 프레임 분석을 동시에 실행할 최대 개수(기본 4, 최대 16)
 - `--skip-blog`: `blog.md` 생성 단계를 건너뜀
 - `--force`: 기존 EXIF/photo summary 캐시를 무시하고 다시 생성
 - `--ollama-timeout-seconds`: Ollama 요청 타임아웃(초)
