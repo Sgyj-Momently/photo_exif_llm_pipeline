@@ -36,28 +36,24 @@ photo_exif_llm_pipeline/
 ├── output/
 │   ├── bundles/
 │   ├── exif/
-│   └── photo_summaries/
+│   ├── photo_summaries/
+│   └── video_frames/
 ├── src/
 │   ├── analyze_image.py
 │   ├── build_bundle.py
 │   ├── extract_exif.py
+│   ├── extract_video_frames.py
 │   ├── generate_blog.py
+│   ├── pipeline_contract.py
 │   ├── run_pipeline.py
 │   ├── scan_folder.py
+│   ├── sensitive_photo_policy.py
 │   └── summarize_bundle.py
 └── requirements.txt
 ```
 
-## 1차 개발 범위
-
-- EXIF에서 촬영 시간 추출
-- GPS 포함 여부 판정
-- 사진별 기본 JSON 저장
-- 이미지별 분석 단계는 우선 인터페이스만 정의
-
 ## 개발 규칙
 
-- 이 프로젝트는 루트의 [Agent.md](../Agent.md)를 전역 개발 규칙으로 따른다.
 - 새로운 기능과 버그 수정은 기본적으로 TDD 순서로 진행한다.
 - 주석, docstring, README 설명은 한글 우선으로 작성한다.
 - 식별자와 JSON 키, 외부 연동 명세는 영어를 유지한다.
@@ -173,21 +169,23 @@ python3 -m coverage report -m --fail-under=85
 }
 ```
 
-`output/photo_summaries/<파일명>.json` *(현재는 placeholder)*
+`output/photo_summaries/<파일명>.json`
 
 ```json
 {
   "file_name": "IMG_0001.jpg",
   "file_path": "input_photos/IMG_0001.jpg",
-  "summary": null,
-  "subjects": [],
-  "scene_type": null,
+  "summary": "밝은 카페 내부, 테이블과 창가 풍경",
+  "subjects": ["카페", "테이블"],
+  "scene_type": "indoor",
   "activity": null,
-  "time_of_day_estimate": null,
+  "time_of_day_estimate": "afternoon",
   "location_hint": null,
   "ocr_text": [],
-  "confidence": null,
-  "analysis_status": "pending_local_vlm_integration",
+  "confidence": 0.82,
+  "analysis_status": "ok",
+  "exclude_from_public_outputs": false,
+  "privacy": { "sensitive": false, "reasons": [], "action": "allow" },
   "meta": { "captured_at": "2024-01-02T13:04:05", "has_gps": true }
 }
 ```
@@ -229,8 +227,7 @@ python3 -m coverage report -m --fail-under=85
 - **ffmpeg가 없거나 프레임 추출에 실패하면**: 해당 실행은 실패하고 `run-report.json`에 오류 원인을 남깁니다.
 - **EXIF 읽기 실패 시**: 해당 사진의 `output/exif/<파일명>.json`에 `exif_status: "error: ..."`로 기록하고 파이프라인은 계속 진행합니다.
 - **EXIF가 없으면**: `captured_at: null`, `has_gps: false`, `gps: null`, `exif_status: "missing"`으로 기록합니다.
-- **분석 단계**: 현재 `output/photo_summaries/*`는 로컬 VLM 연동 전이라 `analysis_status: "pending_local_vlm_integration"`으로 저장됩니다.
-- **분석 단계**: 현재는 Ollama 로컬 서버의 `/api/generate`를 호출해 사진별 JSON 요약을 생성합니다.
+- **분석 단계**: Ollama 로컬 서버의 `/api/generate`를 호출해 사진별 JSON 요약을 생성합니다.
 - **모델 분리**: 사진 분석은 `--vision-model`, 최종 여행 글 작성은 `--writer-model`로 따로 선택할 수 있습니다.
 - **블로그 생성 단계**: `bundle_summary`와 사진별 요약을 바탕으로 Claude Code CLI를 `--print` 모드로 호출해 `blog.md`를 생성합니다.
 - **모델 응답 형식**: 모델이 JSON이 아닌 일반 텍스트를 반환하면 `analysis_status: "error: invalid_model_json"`으로 기록합니다.
@@ -239,12 +236,6 @@ python3 -m coverage report -m --fail-under=85
 ## 주의 사항
 
 - **개인정보/위치정보**: EXIF에 GPS가 포함된 사진을 다루므로 공유/업로드 전에 반드시 마스킹 정책을 정하세요.
-- **지원 포맷**: 현재 스캔 대상 확장자는 `.jpg`, `.jpeg`, `.png`, `.heic`, `.webp` 입니다.
+- **지원 포맷**: 스캔 대상 확장자는 이미지 `.jpg`, `.jpeg`, `.png`, `.heic`, `.webp` 및 동영상 `.mp4`, `.mov`, `.m4v` 입니다.
 - **정렬/시간**: `bundle.json`은 `captured_at` 기준 오름차순으로 정렬합니다. `captured_at`이 없으면 빈 문자열로 취급되어 앞쪽에 올 수 있습니다.
 
-## 다음 단계
-
-- 로컬 VLM API 연동
-- OCR 추가
-- 시간순 정렬 및 이벤트 묶기
-- GPS 좌표를 주소나 장소명으로 보강
